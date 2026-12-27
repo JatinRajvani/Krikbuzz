@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="crestGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4338ca"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+    <linearGradient id="ballGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#e11d48"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#crestGrad)"/>
+  <path d="M40 34v58M60 34v58M80 34v58" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+  <path d="M36 33h21M63 33h21" stroke="#fde047" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="88" cy="82" r="22" fill="url(#ballGrad)" stroke="#ffffff" stroke-width="5"/>
+  <path d="M75 72c8 7 15 14 22 23" stroke="#ffffff" stroke-width="3.5" stroke-dasharray="4 4" stroke-linecap="round" fill="none"/>
+</svg>

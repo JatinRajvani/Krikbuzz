@@ -75,6 +75,10 @@ test('Ask the Match answers from stored balls and refuses unanswerable questions
     venue: 'Wankhede',
     format: 'T10',
     oversPerInnings: 10,
+    teams: {
+      home: { name: 'India', shortName: 'IND' },
+      away: { name: 'Australia', shortName: 'AUS' },
+    },
     status: 'live',
     edition: 1,
     currentInnings: 1,
@@ -159,6 +163,15 @@ test('Ask the Match answers from stored balls and refuses unanswerable questions
       dismissedBatter: 'Virat Kohli',
     },
   ];
+
+  const teamsRes = await answerMatchQuestion(
+    match,
+    balls,
+    'this match is between which two countries ?'
+  );
+  assert.equal(teamsRes.refused, false);
+  assert.match(teamsRes.answer, /India/);
+  assert.match(teamsRes.answer, /Australia/);
 
   const topScorerRes = await answerMatchQuestion(match, balls, 'Who is the top scorer?');
   assert.equal(topScorerRes.refused, false);

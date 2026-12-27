@@ -9,6 +9,7 @@ import { authRouter } from './routes/auth.js';
 import { matchesRouter } from './routes/matches.js';
 import { pubsub } from './realtime/pubsub.js';
 import { wsHub } from './realtime/wsHub.js';
+import { getAIStatus } from './services/aiService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -29,11 +30,14 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const ai = getAIStatus();
     res.json({
       status: 'ok',
       instanceId: env.instanceId,
       pubsub: pubsub.mode,
       connectedClients: wsHub.getConnectedCount(),
+      aiConfigured: ai.configured,
+      aiProvider: ai.provider,
     });
   });
 

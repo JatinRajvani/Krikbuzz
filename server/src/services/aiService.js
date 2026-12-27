@@ -39,34 +39,66 @@ function getActiveLLMConfig() {
   return null;
 }
 
+export function getAIStatus() {
+  const cfg = getActiveLLMConfig();
+  return cfg
+    ? { configured: true, provider: cfg.provider, model: cfg.model }
+    : { configured: false, provider: 'fallback', model: null };
+}
+
+let lastLlmWarnAt = 0;
+function warnLLMOnce(msg) {
+  const now = Date.now();
+  if (now - lastLlmWarnAt > 30_000) {
+    lastLlmWarnAt = now;
+    console.warn(`[ai] ${msg}`);
+  }
+}
+
 async function callLLM({ systemPrompt, userPrompt, temperature = 0.2, maxTokens = 180, timeoutMs = 4500 }) {
   const cfg = getActiveLLMConfig();
   if (!cfg) return null;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
   try {
     if (cfg.provider === 'gemini') {
-      const candidateModels = [...new Set([cfg.model, 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite-preview', 'gemini-flash-latest'])];
+      const candidateModels = [
+        ...new Set([
+          cfg.model,
+          'gemini-2.5-flash-lite',
+          'gemini-2.5-flash',
+          'gemini-flash-lite-latest',
+          'gemini-2.0-flash',
+        ]),
+      ];
       for (const modelName of candidateModels) {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${cfg.apiKey}`;
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-            generationConfig: { temperature, maxOutputTokens: maxTokens },
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (text) return text.trim();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${cfg.apiKey}`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+              generationConfig: { temperature, maxOutputTokens: maxTokens },
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (text) return text.trim();
+          } else {
+            const errBody = await res.text().catch(() => '');
+            warnLLMOnce(`Gemini (${modelName}) HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+          }
+          if (![404, 429, 503].includes(res.status)) break;
+        } catch (err) {
+          warnLLMOnce(`Gemini (${modelName}) request error: ${err.message}`);
+        } finally {
+          clearTimeout(timer);
         }
-        if (![404, 429, 503].includes(res.status)) break;
       }
       return null;
     }
@@ -77,31 +109,39 @@ async function callLLM({ systemPrompt, userPrompt, temperature = 0.2, maxTokens 
       openai: 'https://api.openai.com/v1/chat/completions',
     };
 
-    const res = await fetch(endpointMap[cfg.provider], {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature,
-        max_tokens: maxTokens,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const text = data?.choices?.[0]?.message?.content;
-    return text ? text.trim() : null;
-  } catch {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(endpointMap[cfg.provider], {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: cfg.model,
+          temperature,
+          max_tokens: maxTokens,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        warnLLMOnce(`${cfg.provider} HTTP ${res.status}`);
+        return null;
+      }
+      const data = await res.json();
+      const text = data?.choices?.[0]?.message?.content;
+      return text ? text.trim() : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    warnLLMOnce(`LLM call failed: ${err.message}`);
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -164,24 +204,51 @@ export function buildDeterministicBallCommentary(ball) {
     snap.battingTeam && snap.runs != null
       ? ` (${snap.battingTeam} ${snap.runs}/${snap.wickets})`
       : '';
+  const idx = Math.abs(Number(ball.seq || 0));
+  const pick = (list) => list[idx % list.length];
 
   if (ball.isWicket) {
+    const outName = ball.dismissedBatter || ball.batter;
     const dismissalMap = {
-      caught: `caught! ${ball.dismissedBatter || ball.batter} has to walk back`,
-      bowled: `clean bowled! ${ball.bowler} shatters the stumps of ${ball.dismissedBatter || ball.batter}`,
-      lbw: `plumb LBW! ${ball.bowler} traps ${ball.dismissedBatter || ball.batter} in front`,
-      stumped: `stumped! Quick glovework sends ${ball.dismissedBatter || ball.batter} back`,
-      run_out: `run out! Miscommunication costs ${ball.dismissedBatter || ball.batter} their wicket`,
+      caught: [
+        `caught! ${outName} has to walk back`,
+        `edged and taken! ${outName} departs`,
+        `sliced in the air and caught! Big wicket of ${outName}`,
+      ],
+      bowled: [
+        `clean bowled! ${ball.bowler} shatters the stumps of ${outName}`,
+        `castled! ${ball.bowler} hits timber to remove ${outName}`,
+        `right through the gate! ${outName} is bowled by ${ball.bowler}`,
+      ],
+      lbw: [
+        `plumb LBW! ${ball.bowler} traps ${outName} in front`,
+        `dead in front! Up goes the finger for ${outName}`,
+      ],
+      stumped: [
+        `stumped! Quick glovework sends ${outName} back`,
+        `beaten in flight and stumped! ${outName} is out`,
+      ],
+      run_out: [
+        `run out! Miscommunication costs ${outName} their wicket`,
+        `direct hit and ${outName} is short of the crease!`,
+      ],
     };
-    const detail = dismissalMap[ball.wicketType] || `${ball.dismissedBatter || ball.batter} is OUT`;
-    return `${ball.overLabel}: WICKET! ${ball.bowler} to ${ball.batter}, ${detail}${scoreStr}.`;
+    const options = dismissalMap[ball.wicketType] || [`${outName} is OUT`];
+    return `${ball.overLabel}: WICKET! ${ball.bowler} to ${ball.batter}, ${pick(options)}${scoreStr}.`;
   }
 
   if (ball.extraType === 'wide') {
-    return `${ball.overLabel}: Wide down the leg side from ${ball.bowler}, ${ball.totalRuns} extra${ball.totalRuns > 1 ? 's' : ''} added${scoreStr}.`;
+    return pick([
+      `${ball.overLabel}: Wide down the leg side from ${ball.bowler}, ${ball.totalRuns} extra${ball.totalRuns > 1 ? 's' : ''} added${scoreStr}.`,
+      `${ball.overLabel}: Straying outside off by ${ball.bowler} — called wide, ${ball.totalRuns} run${ball.totalRuns > 1 ? 's' : ''} added${scoreStr}.`,
+      `${ball.overLabel}: Too wide from ${ball.bowler}; umpire signals wide${scoreStr}.`,
+    ]);
   }
   if (ball.extraType === 'no_ball') {
-    return `${ball.overLabel}: No-ball by ${ball.bowler}! ${ball.batter} takes ${ball.batterRuns} off it, ${ball.totalRuns} total runs${scoreStr}.`;
+    return pick([
+      `${ball.overLabel}: No-ball by ${ball.bowler}! ${ball.batter} takes ${ball.batterRuns} off it, ${ball.totalRuns} total runs${scoreStr}.`,
+      `${ball.overLabel}: Overstepped by ${ball.bowler}! No-ball gives ${ball.totalRuns} run${ball.totalRuns > 1 ? 's' : ''}${scoreStr}.`,
+    ]);
   }
   if (ball.extraType === 'bye' || ball.extraType === 'leg_bye') {
     const label = ball.extraType === 'bye' ? 'Byes' : 'Leg byes';
@@ -189,15 +256,42 @@ export function buildDeterministicBallCommentary(ball) {
   }
 
   if (ball.batterRuns === 6) {
-    return `${ball.overLabel}: SIX! ${ball.batter} launches ${ball.bowler} high over the boundary${scoreStr}!`;
+    return pick([
+      `${ball.overLabel}: SIX! ${ball.batter} launches ${ball.bowler} high over the boundary${scoreStr}!`,
+      `${ball.overLabel}: SIX! Maximum impact from ${ball.batter} off ${ball.bowler}${scoreStr}!`,
+      `${ball.overLabel}: SIX! ${ball.batter} clears the ropes cleanly against ${ball.bowler}${scoreStr}!`,
+      `${ball.overLabel}: SIX! Massive strike from ${ball.batter}, sending ${ball.bowler} into the stands${scoreStr}!`,
+    ]);
   }
   if (ball.batterRuns === 4) {
-    return `${ball.overLabel}: FOUR! Crisp boundary by ${ball.batter} off ${ball.bowler}${scoreStr}.`;
+    return pick([
+      `${ball.overLabel}: FOUR! Crisp boundary by ${ball.batter} off ${ball.bowler}${scoreStr}.`,
+      `${ball.overLabel}: FOUR! ${ball.batter} pierces the gap cleanly against ${ball.bowler}${scoreStr}.`,
+      `${ball.overLabel}: FOUR! Timed to perfection by ${ball.batter} off ${ball.bowler}${scoreStr}.`,
+      `${ball.overLabel}: FOUR! Cracking shot by ${ball.batter} racing away to the fence${scoreStr}.`,
+    ]);
   }
   if (ball.batterRuns === 0) {
-    return `${ball.overLabel}: Dot ball — tight line from ${ball.bowler} to ${ball.batter}${scoreStr}.`;
+    return pick([
+      `${ball.overLabel}: Dot ball — tight line from ${ball.bowler} to ${ball.batter}${scoreStr}.`,
+      `${ball.overLabel}: Solid defence by ${ball.batter}, no run off ${ball.bowler}${scoreStr}.`,
+      `${ball.overLabel}: Well bowled by ${ball.bowler}! ${ball.batter} can't get it away${scoreStr}.`,
+      `${ball.overLabel}: Straight to the fielder — dot ball from ${ball.bowler} to ${ball.batter}${scoreStr}.`,
+    ]);
   }
-  return `${ball.overLabel}: ${ball.batter} works ${ball.bowler} for ${ball.batterRuns} run${ball.batterRuns > 1 ? 's' : ''}${scoreStr}.`;
+  if (ball.batterRuns === 1) {
+    return pick([
+      `${ball.overLabel}: ${ball.batter} nudges ${ball.bowler} into the gap for a quick single${scoreStr}.`,
+      `${ball.overLabel}: Tidy rotation — ${ball.batter} taps ${ball.bowler} for 1 run${scoreStr}.`,
+      `${ball.overLabel}: ${ball.batter} drives ${ball.bowler} down the ground for 1${scoreStr}.`,
+      `${ball.overLabel}: Easy single taken by ${ball.batter} off ${ball.bowler}${scoreStr}.`,
+    ]);
+  }
+  return pick([
+    `${ball.overLabel}: ${ball.batter} works ${ball.bowler} into the outfield for ${ball.batterRuns} runs${scoreStr}.`,
+    `${ball.overLabel}: Good running! ${ball.batter} collects ${ball.batterRuns} off ${ball.bowler}${scoreStr}.`,
+    `${ball.overLabel}: Placed nicely by ${ball.batter} against ${ball.bowler} for ${ball.batterRuns}${scoreStr}.`,
+  ]);
 }
 
 export async function generateBallCommentary(ball) {
@@ -333,10 +427,23 @@ export function buildMatchFacts(match, balls) {
 
   return {
     matchId: match._id,
+    edition: match.edition || 1,
     title: match.title,
     venue: match.venue,
     format: match.format,
     oversPerInnings: match.oversPerInnings,
+    teams: match.teams
+      ? {
+          home: {
+            name: match.teams.home?.name,
+            shortName: match.teams.home?.shortName,
+          },
+          away: {
+            name: match.teams.away?.name,
+            shortName: match.teams.away?.shortName,
+          },
+        }
+      : null,
     status: match.status,
     currentInnings: match.currentInnings,
     target: match.target,
@@ -374,6 +481,37 @@ function answerFromFactsDeterministic(facts, question) {
       refused: true,
       answer:
         'I cannot answer that from the stored match data. I only have verified ball-by-ball records, team scores, batter/bowler stats, overs, extras, and wickets for this match.',
+    };
+  }
+
+  if (/(which\s+(two\s+)?(teams|countries|nations|sides)|between\s+(which|whom)|who\s+(is|are)\s+playing|match\s+between|what\s+teams)/.test(q)) {
+    const home = facts.teams?.home;
+    const away = facts.teams?.away;
+    const inn1 = facts.innings?.[0];
+    if (home?.name && away?.name) {
+      return {
+        refused: false,
+        answer: `This ${facts.format} match (#${facts.edition}) is between ${home.name} (${home.shortName}) and ${away.name} (${away.shortName})${facts.venue ? ` at ${facts.venue}` : ''}.`,
+      };
+    }
+    if (inn1?.battingTeam && inn1?.bowlingTeam) {
+      return {
+        refused: false,
+        answer: `This match is between ${inn1.battingTeam} and ${inn1.bowlingTeam}${facts.venue ? ` at ${facts.venue}` : ''}.`,
+      };
+    }
+    if (facts.title) {
+      return {
+        refused: false,
+        answer: `This match is ${facts.title}${facts.venue ? ` at ${facts.venue}` : ''}.`,
+      };
+    }
+  }
+
+  if (/(where\s+is|which\s+(venue|stadium|ground)|venue|stadium|ground|format)/.test(q) && (facts.venue || facts.format)) {
+    return {
+      refused: false,
+      answer: `${facts.title || 'This match'} (${facts.format}) is being played at ${facts.venue || 'an unspecified venue'}.`,
     };
   }
 

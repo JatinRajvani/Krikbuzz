@@ -12,10 +12,10 @@ const ABUSIVE_PATTERNS = [
 
 function getActiveLLMConfig() {
   if (env.llmProvider === 'gemini' && env.geminiApiKey) {
-    return { provider: 'gemini', apiKey: env.geminiApiKey, model: env.llmModel || 'gemini-flash-lite-latest' };
+    return { provider: 'gemini', apiKey: env.geminiApiKey, model: env.llmModel || 'gemma-3-27b-it' };
   }
   if (env.llmProvider === 'groq' && env.groqApiKey) {
-    return { provider: 'groq', apiKey: env.groqApiKey, model: env.llmModel || 'llama-3.1-8b-instant' };
+    return { provider: 'groq', apiKey: env.groqApiKey, model: env.llmModel || 'openai/gpt-oss-20b' };
   }
   if (env.llmProvider === 'openrouter' && env.openrouterApiKey) {
     return { provider: 'openrouter', apiKey: env.openrouterApiKey, model: env.llmModel || 'google/gemini-2.0-flash-001' };
@@ -25,10 +25,10 @@ function getActiveLLMConfig() {
   }
   // Auto-detect if LLM_PROVIDER wasn't explicitly set
   if (env.geminiApiKey) {
-    return { provider: 'gemini', apiKey: env.geminiApiKey, model: env.llmModel || 'gemini-flash-lite-latest' };
+    return { provider: 'gemini', apiKey: env.geminiApiKey, model: env.llmModel || 'gemma-3-27b-it' };
   }
   if (env.groqApiKey) {
-    return { provider: 'groq', apiKey: env.groqApiKey, model: env.llmModel || 'llama-3.1-8b-instant' };
+    return { provider: 'groq', apiKey: env.groqApiKey, model: env.llmModel || 'openai/gpt-oss-20b' };
   }
   if (env.openrouterApiKey) {
     return { provider: 'openrouter', apiKey: env.openrouterApiKey, model: env.llmModel || 'google/gemini-2.0-flash-001' };
@@ -64,26 +64,39 @@ async function callLLM({ systemPrompt, userPrompt, temperature = 0.2, maxTokens 
       const candidateModels = [
         ...new Set([
           cfg.model,
+          'gemma-3-27b-it',
+          'gemma-4-31b-it',
+          'gemma-3-12b-it',
           'gemini-2.5-flash-lite',
           'gemini-2.5-flash',
-          'gemini-flash-lite-latest',
-          'gemini-2.0-flash',
         ]),
       ];
       for (const modelName of candidateModels) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const isGemma = modelName.toLowerCase().startsWith('gemma-');
         try {
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${cfg.apiKey}`;
+          const payload = isGemma
+            ? {
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+                  },
+                ],
+                generationConfig: { temperature, maxOutputTokens: maxTokens },
+              }
+            : {
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+                generationConfig: { temperature, maxOutputTokens: maxTokens },
+              };
           const res = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: controller.signal,
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-              generationConfig: { temperature, maxOutputTokens: maxTokens },
-            }),
+            body: JSON.stringify(payload),
           });
           if (res.ok) {
             const data = await res.json();
@@ -93,7 +106,7 @@ async function callLLM({ systemPrompt, userPrompt, temperature = 0.2, maxTokens 
             const errBody = await res.text().catch(() => '');
             warnLLMOnce(`Gemini (${modelName}) HTTP ${res.status}: ${errBody.slice(0, 140)}`);
           }
-          if (![404, 429, 503].includes(res.status)) break;
+          if (![400, 404, 429, 503].includes(res.status)) break;
         } catch (err) {
           warnLLMOnce(`Gemini (${modelName}) request error: ${err.message}`);
         } finally {
